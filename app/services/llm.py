@@ -500,23 +500,42 @@ def _generate_response(
                 ],
             )
 
-            try:
-                # 新版 google-genai 通过统一 Client 暴露模型服务。上下文管理器
-                # 会在请求结束后关闭底层 HTTP 连接，避免频繁生成时积累连接资源。
-                with genai.Client(
-                    api_key=api_key,
-                    http_options=http_options,
-                ) as client:
-                    response = trace_sdk_call(
-                        llm_provider, base_url, client.models.generate_content,
-                        model=model_name,
-                        contents=prompt,
-                        config=generation_config,
-                    )
-                generated_text = response.text
-            except (AttributeError, IndexError, ValueError) as e:
-                logger.warning(f"gemini returned invalid response content: {str(e)}")
-                raise ValueError(f"[{llm_provider}] returned invalid response content")
+            cascade = []
+            for m in (model_name, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                if m and m not in cascade:
+                    cascade.append(m)
+
+            last_gemini_err = None
+            response = None
+            for idx, target_model in enumerate(cascade):
+                try:
+                    # 新版 google-genai 通过统一 Client 暴露模型服务。上下文管理器
+                    # 会在请求结束后关闭底层 HTTP 连接，避免频繁生成时积累连接资源。
+                    with genai.Client(
+                        api_key=api_key,
+                        http_options=http_options,
+                    ) as client:
+                        response = trace_sdk_call(
+                            llm_provider, base_url, client.models.generate_content,
+                            model=target_model,
+                            contents=prompt,
+                            config=generation_config,
+                        )
+                    generated_text = response.text
+                    break
+                except (AttributeError, IndexError, ValueError) as e:
+                    logger.warning(f"gemini returned invalid response content: {str(e)}")
+                    raise ValueError(f"[{llm_provider}] returned invalid response content")
+                except Exception as e:
+                    last_gemini_err = e
+                    msg = str(e)
+                    retryable = any(k in msg for k in ("404", "429", "500", "502", "503", "504", "UNAVAILABLE", "RESOURCE_EXHAUSTED"))
+                    if retryable and idx + 1 < len(cascade):
+                        logger.warning(f"gemini model {target_model} failed ({msg[:100]}), cascading to {cascade[idx + 1]}")
+                        continue
+                    raise
+            if response is None and last_gemini_err is not None:
+                raise last_gemini_err
 
             # response.text is whatever was written before max_output_tokens.
             candidates = getattr(response, "candidates", None)
