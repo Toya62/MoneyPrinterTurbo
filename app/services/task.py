@@ -108,8 +108,8 @@ _VIDEO_MUSIC_PROVIDERS = {
 _SUPPORTED_VIDEO_SOURCES = frozenset({
     "pexels", "pixabay", "coverr", "aigei", "local", "wavespeed",
     "volcengine_seedance", "ofox", "metaso_minimax", "muapi", "useapi",
-    "loomloom", "openai_image", "codex_image", "useapi_image", "infistar",
-    "jalapeno",
+    "loomloom", "openai_image", "codex_image", "useapi_image", "pollinations",
+    "infistar", "jalapeno",
 })
 
 
@@ -396,11 +396,14 @@ def generate_terms(task_id, params, video_script):
         # 开启素材按文案顺序匹配后，关键词本身也必须按脚本叙事顺序生成；
         # 否则后续即使顺序下载和顺序拼接，也只能复用一组全局主题词，
         # 无法改善“后面内容的画面提前出现”的问题。
+        is_pollinations = getattr(params, "video_source", "") == "pollinations"
+        match_order = bool(params.match_materials_to_script or is_pollinations)
+        term_amount = 20 if is_pollinations else (16 if params.match_materials_to_script else 8)
         video_terms = llm.generate_terms(
             video_subject=params.video_subject,
             video_script=utils.remove_pause_tags(video_script),
-            amount=8 if params.match_materials_to_script else 5,
-            match_script_order=params.match_materials_to_script,
+            amount=term_amount,
+            match_script_order=match_order,
         )
     else:
         # Delimiter-only input must not reach paid reranking or material search.
@@ -688,7 +691,10 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
         )
         return ""
 
-    is_word_level = getattr(params, "subtitle_display_mode", "sentence") == "word_by_word"
+    is_word_level = getattr(params, "subtitle_display_mode", "sentence") in (
+        "word_by_word",
+        "three_words",
+    )
 
     # A failed retry must never reuse captions from an earlier narration.
     with staged_subtitle_file(final_subtitle_path) as subtitle_path:

@@ -2031,6 +2031,73 @@ def _render_openai_image_video(
         return ""
 
 
+def generate_images_pollinations(
+    search_term: str,
+    minimum_duration: int = 5,
+    video_aspect: VideoAspect = VideoAspect.portrait,
+    save_dir: str = "",
+) -> List[MaterialInfo]:
+    """Generate free 9:16/16:9/1:1 AI image via Pollinations and crop bottom watermark."""
+    aspect = VideoAspect(video_aspect)
+    target_w, target_h = aspect.to_resolution()
+    prompt = (
+        f"cinematic photorealistic scene of {search_term}, "
+        "dramatic lighting, rich detail, sharp focus, no text, no watermark"
+    )
+    if aspect == VideoAspect.portrait:
+        prompt += ", vertical composition"
+
+    out_dir = Path(save_dir or utils.storage_dir("cache_videos"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    seed = random.randint(1, 999999)
+    url = (
+        f"https://image.pollinations.ai/prompt/{quote_plus(prompt)}"
+        f"?width={target_w}&height={target_h}&nologo=true&seed={seed}"
+    )
+
+    for attempt in range(3):
+        try:
+            generation_progress.submitting("pollinations")
+            resp = requests.get(url, timeout=35)
+            if resp.status_code == 402:
+                logger.warning(
+                    f"pollinations HTTP 402 (quota/rate limit) for term={search_term!r}; stopping pollinations retries"
+                )
+                return []
+            if resp.status_code != 200 or not resp.content:
+                logger.warning(
+                    f"pollinations HTTP {resp.status_code} for term={search_term!r} (attempt {attempt + 1}/3)"
+                )
+                time.sleep(2 * (attempt + 1))
+                continue
+            img = Image.open(io.BytesIO(resp.content)).convert("RGB")
+            iw, ih = img.size
+            # Strip bottom 7% where Pollinations places its anonymous corner watermark.
+            cropped_h = max(1, int(ih * 0.93))
+            img = img.crop((0, 0, iw, cropped_h))
+            cw, ch = img.size
+            scale = max(target_w / cw, target_h / ch)
+            nw, nh = max(target_w, int(round(cw * scale))), max(target_h, int(round(ch * scale)))
+            img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+            left = (nw - target_w) // 2
+            top = (nh - target_h) // 2
+            img = img.crop((left, top, left + target_w, top + target_h))
+
+            out_path = out_dir / f"pollinations-{uuid.uuid4().hex[:12]}.jpg"
+            img.save(out_path, format="JPEG", quality=92)
+            item = MaterialInfo()
+            item.provider = "pollinations"
+            item.url = str(out_path)
+            item.duration = max(1, int(minimum_duration or 5))
+            return [item]
+        except Exception as exc:
+            logger.warning(
+                f"pollinations image error for term={search_term!r} (attempt {attempt + 1}/3): {exc}"
+            )
+            time.sleep(2 * (attempt + 1))
+    return []
+
+
 def _download_videos_openai_image_on_demand(
     *,
     task_id: str,
@@ -2730,7 +2797,7 @@ def download_videos(
             max_clip_duration=max_clip_duration,
             material_directory=material_directory,
         )
-    if source in {"openai_image", "codex_image", "useapi_image"}:
+    if source in {"openai_image", "codex_image", "useapi_image", "pollinations"}:
         # 与 WaveSpeed 相同的按需付费语义：文生图按张计费，逐段生成、凑够
         # 所需时长立即停止。生成结果是一次性的本地图片文件，也不参与 24
         # 小时搜索缓存——缓存会让不同任务反复拿到同一张图。
@@ -2746,6 +2813,44 @@ def download_videos(
                 "image_generator": generate_images_useapi,
                 "provider": source,
             }
+        elif source == "pollinations":
+            image_options = {
+                "image_generator": generate_images_pollinations,
+                "provider": source,
+            }
+            paths = _download_videos_openai_image_on_demand(
+                task_id=task_id,
+                search_terms=search_terms,
+                video_aspect=video_aspect,
+                audio_duration=audio_duration,
+                max_clip_duration=max_clip_duration,
+                material_directory=material_directory,
+                image_motion=image_motion,
+                **image_options,
+            )
+            # If Pollinations rate-limits (402) before covering audio_duration,
+            # fill remaining duration from Pixabay so the task never stalls.
+            est_covered = len(paths) * max(1, int(max_clip_duration or 5))
+            if est_covered < float(audio_duration or 0):
+                remaining = max(5.0, float(audio_duration) - est_covered)
+                logger.info(
+                    f"pollinations covered ~{est_covered}s/{audio_duration:.1f}s; filling {remaining:.1f}s from pixabay"
+                )
+                pixabay_paths = download_videos(
+                    task_id=task_id,
+                    search_terms=search_terms,
+                    source="pixabay",
+                    video_aspect=video_aspect,
+                    video_concat_mode=video_concat_mode,
+                    audio_duration=remaining,
+                    max_clip_duration=max_clip_duration,
+                    clip_speed=clip_speed,
+                    match_script_order=match_script_order,
+                    progress_callback=progress_callback,
+                    image_motion=image_motion,
+                )
+                paths.extend(pixabay_paths)
+            return paths
         return _download_videos_openai_image_on_demand(
             task_id=task_id,
             search_terms=search_terms,

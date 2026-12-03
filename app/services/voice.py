@@ -2174,7 +2174,20 @@ def gemini_tts(
         logger.error(f"Missing required package for Gemini TTS: {str(e)}. Please install: pip install pydub")
         return None
     except Exception as e:
-        logger.error(f"Gemini TTS failed, error: {str(e)}")
+        err_msg = str(e)
+        if any(k in err_msg for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE")):
+            fallback_voice = "en-US-ChristopherNeural-Male"
+            logger.warning(
+                f"Gemini TTS quota/availability error, falling back to Edge TTS ({fallback_voice}): {err_msg}"
+            )
+            return _single_tts(
+                text=text,
+                voice_name=fallback_voice,
+                voice_rate=voice_rate,
+                voice_file=voice_file,
+                voice_volume=voice_volume,
+            )
+        logger.error(f"Gemini TTS failed, error: {err_msg}")
         return None
 
     finally:

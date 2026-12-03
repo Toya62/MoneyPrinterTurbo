@@ -41,7 +41,7 @@ from app.models.schema import (
     VideoParams,
     VideoTransitionMode,
 )
-from app.services import bgm as bgm_service
+from app.services import ass_captions, bgm as bgm_service
 from app.services.utils import subtitle_shaping, video_effects
 from app.utils import file_security, logging_utils, utils
 from app.utils.subtitle_reader import moviepy_subtitles
@@ -1924,7 +1924,13 @@ def generate_video(
                 font_size=params.font_size,
             )
 
-        if params.subtitle_enabled and subtitle_path and os.path.exists(subtitle_path):
+        is_three_words = (
+            getattr(params, "subtitle_display_mode", "sentence") == "three_words"
+        )
+        has_subtitles = bool(
+            params.subtitle_enabled and subtitle_path and os.path.exists(subtitle_path)
+        )
+        if has_subtitles and not is_three_words:
             subtitles = moviepy_subtitles(subtitle_path)
             shaped_font = subtitle_shaping.video_font(
                 font_path, (text for _, text in subtitles)
@@ -2014,6 +2020,12 @@ def generate_video(
                 threads=params.n_threads or 2,
                 logger=None,
                 fps=fps,
+            )
+        if has_subtitles and is_three_words:
+            ass_captions.burn_three_word_ass(
+                video_file=output_file,
+                srt_file=subtitle_path,
+                params=params,
             )
         return bgm_mix_succeeded
 

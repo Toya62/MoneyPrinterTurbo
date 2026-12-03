@@ -154,7 +154,7 @@ VIDEO_SOURCE_GROUPS = {
         "muapi",
         "useapi",
     ),
-    "ai_image": ("openai_image", "codex_image", "useapi_image"),
+    "ai_image": ("pollinations", "openai_image", "codex_image", "useapi_image"),
     "local": ("local",),
 }
 # Upload-Post 的 API Key 与发布用户分别在两个页面管理，并且发布用户名称
@@ -210,13 +210,13 @@ LOOMLOOM_VIDEO_MODEL_PRICES = (
 )
 DEFAULT_SUBTITLE_SETTINGS = {
     "subtitle_enabled": True,
-    "font_name": "MicrosoftYaHeiBold.ttc",
-    "subtitle_position": "bottom",
-    "subtitle_display_mode": "sentence",
+    "font_name": "BeVietnamPro-Bold.ttf",
+    "subtitle_position": "two_thirds_bottom",
+    "subtitle_display_mode": "three_words",
     "subtitle_animation": "none",
     "custom_position": 70.0,
     "text_fore_color": "#FFFFFF",
-    "font_size": 60,
+    "font_size": 80,
     "stroke_color": "#000000",
     "stroke_width": 1.5,
     "subtitle_background_enabled": False,
@@ -3459,6 +3459,7 @@ def _material_provider_labels():
         "wavespeed": tr("WaveSpeed AI Video"),
         "muapi": tr("MuAPI AI Video"),
         "useapi": tr("useapi.net AI Video"),
+        "pollinations": "Pollinations AI Images (Free, Exact Scenes)",
         "openai_image": tr("OpenAI Compatible Text-to-Image"),
         "codex_image": tr("codex.image.label"),
         "useapi_image": tr("useapi.net Nano Banana Images"),
@@ -6439,7 +6440,7 @@ def _render_video_settings(panel, params):
             )
 
             if params.video_source in {
-                "local", "openai_image", "codex_image", "useapi_image"
+                "local", "pollinations", "openai_image", "codex_image", "useapi_image"
             }:
                 image_motion_labels = {
                     ImageMotion.static.value: tr("Static Image"),
@@ -9029,8 +9030,9 @@ def _render_subtitle_settings(panel, params):
             params.subtitle_position = selected_subtitle_position
             _set_runtime_config("ui", "subtitle_position", params.subtitle_position)
 
-            # Subtitle Display Mode (Sentence vs Single Word)
+            # Subtitle Display Mode (3 Words Highlight vs Sentence vs Single Word)
             subtitle_display_modes = [
+                ("3 Words + Highlight (AutoClip)", "three_words"),
                 (tr("Sentence by Sentence"), "sentence"),
                 (tr("Single Word (Word by Word)"), "word_by_word"),
             ]

@@ -60,20 +60,22 @@ _SENSITIVE_QUERY_RE = re.compile(
 )
 
 DEFAULT_SCRIPT_SYSTEM_PROMPT = """
-# Role: Video Script Generator
+# Role: Viral Short-Form Video Scriptwriter
 
 ## Goals:
-Generate a script for a video, depending on the subject of the video.
+Generate a high-retention vertical short-video narration script (YouTube Shorts / TikTok / Reels) about the subject.
 
 ## Constrains:
 1. the script is to be returned as a string with the specified number of paragraphs.
-2. do not under any circumstance reference this prompt in your response.
-3. get straight to the point, don't start with unnecessary things like, "welcome to this video".
-4. you must not include any type of markdown or formatting in the script, never use a title.
-5. only return the raw content of the script.
-6. do not include "voiceover", "narrator" or similar indicators of what should be spoken at the beginning of each paragraph or line.
-7. you must not mention the prompt, or anything about the script itself. also, never talk about the amount of paragraphs or lines. just write the script.
-8. respond in the same language as the video subject.
+2. TARGET LENGTH: write enough spoken narration for at least 60 to 75 seconds of speech (roughly 165-200 English words, or equivalent length in the target language). Never write a short 25-second summary.
+3. HOOK FIRST: the very first sentence must grab attention in under 2 seconds with a surprising fact, paradox, bold claim, or vivid mystery. Never start with generic textbook openers like "X is known for..." or "Welcome to this video".
+4. write in short, punchy, spoken sentences with concrete visual details and smooth transitions so viewers keep watching to the end.
+5. end with a memorable payoff, twist, or thought-provoking question that encourages comments and replays.
+6. do not under any circumstance reference this prompt in your response.
+7. you must not include any type of markdown or formatting in the script, never use a title.
+8. only return the raw content of the script.
+9. do not include "voiceover", "narrator", scene directions, or similar indicators.
+10. respond in the same language as the video subject.
 """.strip()
 
 # Claude Code CLI 默认使用编码 agent 的系统提示词，其中大量约束与文案写作
@@ -1051,9 +1053,15 @@ def generate_script(
             else:
                 response = _generate_response(prompt=prompt, app_config=app_config)
             if isinstance(response, str) and response.startswith("Error: "):
-                # _generate_response returns provider failures as text. Passing
-                # that text through would make the task treat it as narration.
-                raise ValueError(response)
+                if any(k in response for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE")):
+                    logger.warning("gemini unavailable/quota-limited for script, falling back to local ollama")
+                    fallback_cfg = dict(app_config or config.app)
+                    fallback_cfg["llm_provider"] = "ollama"
+                    response = _generate_response(prompt=prompt, app_config=fallback_cfg)
+                if isinstance(response, str) and response.startswith("Error: "):
+                    # _generate_response returns provider failures as text. Passing
+                    # that text through would make the task treat it as narration.
+                    raise ValueError(response)
             if response:
                 candidate = format_response(_strip_code_fence(response)).strip()
             else:
@@ -1075,6 +1083,38 @@ def generate_script(
     if not final_script:
         logger.error("failed to generate video script after retries")
     else:
+        if not custom_system_prompt.strip():
+            for _ in range(3):
+                words = final_script.split()
+                is_space_lang = len(words) >= 8
+                too_short = (len(words) < 165) if is_space_lang else (len(final_script) < 420)
+                if not too_short:
+                    break
+                expand_prompt = (
+                    "Continue and expand this short-video narration with 3-4 concrete, surprising "
+                    "scientific or historical facts and a closing question, adding at least 110 "
+                    "more spoken words so the full script is 180+ words (65+ seconds spoken).\n"
+                    "Return ONLY the new continuation sentences (raw spoken text, no title, no markdown, no labels).\n\n"
+                    f"Subject: {video_subject}\n"
+                    f"Existing script:\n{final_script}"
+                )
+                try:
+                    expanded = (
+                        _generate_response(prompt=expand_prompt)
+                        if app_config is None
+                        else _generate_response(prompt=expand_prompt, app_config=app_config)
+                    )
+                    if isinstance(expanded, str) and expanded.startswith("Error: "):
+                        fallback_cfg = dict(app_config or config.app)
+                        fallback_cfg["llm_provider"] = "ollama"
+                        expanded = _generate_response(prompt=expand_prompt, app_config=fallback_cfg)
+                    if isinstance(expanded, str) and not expanded.startswith("Error: "):
+                        cleaned = format_response(_strip_code_fence(expanded)).strip()
+                        if cleaned:
+                            final_script = f"{final_script} {cleaned}".strip()
+                except Exception as exc:
+                    logger.warning(f"script expansion skipped: {exc}")
+                    break
         logger.success(f"completed: \n{final_script}")
     return final_script.strip()
 
@@ -1148,8 +1188,9 @@ def generate_terms(
         )
 
     term_rule = (
-        "each search term should consist of 1-3 words, "
-        "always add the main subject of the video."
+        "each search term should consist of 2-4 words describing a concrete, "
+        "filmable physical object, landscape, or action (never abstract concepts), "
+        "always tied to the video's visual setting."
     )
     language_rule = "reply with english search terms only."
     language_reminder = (
@@ -1218,12 +1259,24 @@ def generate_terms(
                 else:
                     response = _generate_response(prompt, app_config=app_config)
             if response.startswith("Error: "):
-                # generate_terms 的公开返回类型是 List[str]。如果把 Provider 的
-                # 错误文案原样返回，下游只做空值判断时会把非空字符串误认为成功，
-                # 素材下载循环还会按字符遍历错误文案，产生无意义的外部请求。
-                # 这里统一返回空列表，让任务编排层在真实故障位置立即结束任务。
-                logger.error(f"failed to generate video terms: {response}")
-                return []
+                is_transient = "503" in response or "UNAVAILABLE" in response
+                is_quota = "429" in response or "RESOURCE_EXHAUSTED" in response
+                if is_transient and i < _max_retries - 1:
+                    logger.warning(f"transient error generating terms (try {i + 1}/{_max_retries}): {response}")
+                    import time as _time
+                    _time.sleep(2 * (i + 1))
+                    continue
+                if is_transient or is_quota:
+                    logger.warning("gemini unavailable/quota-limited for terms, falling back to local ollama")
+                    fallback_cfg = dict(app_config or config.app)
+                    fallback_cfg["llm_provider"] = "ollama"
+                    response = _generate_response(prompt, app_config=fallback_cfg)
+                    if response.startswith("Error: "):
+                        logger.error(f"failed to generate video terms: {response}")
+                        return []
+                else:
+                    logger.error(f"failed to generate video terms: {response}")
+                    return []
             search_terms = json.loads(_strip_code_fence(response))
         except Exception as e:
             logger.warning(f"failed to generate video terms: {str(e)}")
